@@ -27,6 +27,47 @@ def config_name(scope: str) -> str:
     return "your global git config" if scope == "--global" else "this repository's git config"
 
 
+def status() -> int:
+    """Report whether git hands each tracked lockfile to relock in this clone; 1 if not."""
+    root = git(".", "rev-parse", "--show-toplevel").strip()
+    found = git(root, "config", "--show-scope", "--get", KEYS[1], ok=(0, 1)).rstrip("\n")
+    scope, _, command = found.partition("\t")
+    try:
+        driver = find(shlex.split(command)[0]) if command else None
+    except (ValueError, IndexError):  # unbalanced quotes, or only spaces
+        driver = None
+    if driver:
+        print(printable(f"Driver: {driver} ({scope} git config)"))
+    elif command:
+        print(
+            printable(f"Driver: `{command}` ({scope} git config) cannot run; run `relock install`")
+        )
+    else:
+        print(
+            "Driver: not set up in this clone, so git merges lockfiles as text; run `relock install`"
+        )
+    ready = driver is not None
+    lockfiles = [
+        path for path in git(root, "ls-files", "-z").split("\0") if Path(path).name in TOOLS
+    ]
+    values = (
+        git(root, "check-attr", "-z", "merge", "--", *lockfiles).split("\0") if lockfiles else []
+    )
+    for path, value in zip(values[0::3], values[2::3], strict=False):
+        tool = TOOLS[Path(path).name]
+        executable = find(tool.program)
+        if value != "relock":
+            print(printable(f"{path}: its merge attribute is {value}, not relock"))
+        elif not executable:
+            print(printable(f"{path}: {tool.program} is not on PATH"))
+        else:
+            print(printable(f"{path}: merge=relock, {tool.program} at {executable}"))
+        ready = ready and value == "relock" and executable is not None
+    if not lockfiles:
+        print("No uv.lock, poetry.lock or pixi.lock is tracked here.")
+    return 0 if ready else 1
+
+
 def install(scope: str) -> None:
     executable = find("relock")
     if not executable:
@@ -113,6 +154,13 @@ def main(argv: list[str] | None = None) -> int:
             help="use your global git config instead of this repository's",
         )
     commands.add_parser(
+        "status",
+        help="show whether git uses relock for each lockfile in this clone",
+        description="Show where the driver is set up and, for each tracked lockfile, whether git "
+        "hands it to relock. Changes nothing. Exit status: 0 when every lockfile is ready, 1 "
+        "otherwise.",
+    )
+    commands.add_parser(
         "resolve",
         help="lock again the conflicted lockfiles whose manifests you have resolved",
         description="Lock again every conflicted lockfile whose manifests are resolved and "
@@ -133,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "resolve":
             return resolve()
+        if args.command == "status":
+            return status()
         (install if args.command == "install" else uninstall)(args.scope)
     except (RelockError, OSError) as exc:
         parser.exit(2, printable(f"relock: {exc}\n"))
