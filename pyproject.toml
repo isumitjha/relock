@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "isumitjha-relock"
-version = "0.1.0"
+version = "0.2.0"
 description = "Git merge driver that resolves uv.lock, poetry.lock and pixi.lock conflicts by locking again"
 readme = "README.md"
 requires-python = ">=3.13"
