@@ -5,7 +5,7 @@ import shlex
 from importlib.metadata import version
 from pathlib import Path
 
-from relock.driver import TOOLS, merge_driver
+from relock.driver import TOOLS, merge_driver, resolve
 from relock.process import RelockError, find, git, printable
 
 KEYS = ("merge.relock.name", "merge.relock.driver")
@@ -112,6 +112,13 @@ def main(argv: list[str] | None = None) -> int:
             default="--local",
             help="use your global git config instead of this repository's",
         )
+    commands.add_parser(
+        "resolve",
+        help="lock again the conflicted lockfiles whose manifests you have resolved",
+        description="Lock again every conflicted lockfile whose manifests are resolved and "
+        "staged, starting from the other side's version, and stage it. Exit status: 0 when no "
+        "conflicted lockfile is left, 1 otherwise.",
+    )
     driver = commands.add_parser(
         "merge-driver",
         help="run by git during a merge",
@@ -124,6 +131,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "merge-driver":
         return merge_driver(args.base, args.current, args.other, args.path)
     try:
+        if args.command == "resolve":
+            return resolve()
         (install if args.command == "install" else uninstall)(args.scope)
     except (RelockError, OSError) as exc:
         parser.exit(2, printable(f"relock: {exc}\n"))

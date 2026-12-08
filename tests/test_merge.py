@@ -149,11 +149,107 @@ def test_conflicting_manifests_leave_the_lockfile_conflicted(installed, calls):
     result = merge(installed)
     assert result.returncode == 1
     assert "relock: uv.lock: pyproject.toml has conflicting changes" in result.stderr
-    assert (
-        "`git checkout --theirs -- uv.lock`, run `uv lock` and `git add uv.lock`" in result.stderr
-    )
+    assert "Resolve the manifests and `git add` them, then run `relock resolve`." in result.stderr
     assert conflicted(installed) == ["pyproject.toml", "uv.lock"]
     assert has_markers(installed / "uv.lock")
+    assert calls() == []
+
+
+CONFLICTING = (
+    {"pyproject.toml": pyproject("a", "c"), "uv.lock": lockfile({"a": "1.0", "c": "1.0"})},
+    {"pyproject.toml": pyproject("a", "b"), "uv.lock": lockfile({"a": "2.0", "b": "1.0"})},
+)
+
+
+def test_resolve_finishes_what_the_driver_left(installed, calls, capsys):
+    diverge(installed, BASE, *CONFLICTING)
+    assert merge(installed).returncode == 1
+    write(installed, {"pyproject.toml": pyproject("a", "b", "c")})
+    git(installed, "add", "pyproject.toml")
+    assert main(["resolve"]) == 0
+    assert capsys.readouterr().out.endswith("uv.lock: locked again with `uv lock` and staged\n")
+    assert (installed / "uv.lock").read_text() == lockfile({"a": "2.0", "b": "1.0", "c": "1.0"})
+    [call] = calls()
+    assert Path(call["cwd"]) == installed.resolve()
+    assert call["lockfile"] == CONFLICTING[1]["uv.lock"]
+    assert conflicted(installed) == []
+    git(installed, "commit", "-q", "--no-edit")
+    assert main(["resolve"]) == 0
+    assert capsys.readouterr().out == "No conflicted lockfiles.\n"
+
+
+def test_resolve_waits_for_the_manifests(installed, calls, capsys):
+    diverge(installed, BASE, *CONFLICTING)
+    merge(installed)
+    before = (installed / "uv.lock").read_text()
+    assert main(["resolve"]) == 1
+    assert "relock: uv.lock: first resolve and `git add` pyproject.toml" in capsys.readouterr().err
+    assert (installed / "uv.lock").read_text() == before
+    assert calls() == []
+
+
+def test_resolve_puts_the_file_back_when_locking_fails(installed, calls, monkeypatch, capsys):
+    diverge(installed, BASE, *CONFLICTING)
+    merge(installed)
+    git(installed, "checkout", "--ours", "--", "pyproject.toml")
+    git(installed, "add", "pyproject.toml")
+    before = (installed / "uv.lock").read_text()
+    monkeypatch.setenv("FAKE_FAIL", "b")
+    assert main(["resolve"]) == 1
+    assert "relock: uv.lock: `uv lock` failed:" in capsys.readouterr().err
+    assert (installed / "uv.lock").read_text() == before
+    assert conflicted(installed) == ["uv.lock"]
+
+
+def test_resolve_keeps_version_changes_too(installed, calls, monkeypatch, capsys):
+    diverge(installed, BASE, *CONFLICTING)
+    merge(installed)
+    write(installed, {"pyproject.toml": pyproject("a", "b", "c")})
+    git(installed, "add", "pyproject.toml")
+    before = (installed / "uv.lock").read_text()
+    monkeypatch.setenv("FAKE_VERSION", "3.0")  # c would no longer be at this branch's 1.0
+    assert main(["resolve"]) == 1
+    message = "relock: uv.lock: locking again would undo a version change one side made: c"
+    assert message in capsys.readouterr().err
+    assert (installed / "uv.lock").read_text() == before
+    assert conflicted(installed) == ["uv.lock"]
+
+
+def test_resolve_after_a_cherry_pick(installed, calls):
+    diverge(installed, BASE, OURS, THEIRS)
+    assert git(installed, "cherry-pick", "feature", check=False).returncode != 0
+    assert main(["resolve"]) == 0
+    assert (installed / "uv.lock").read_text() == lockfile({"a": "2.0", "b": "1.0", "c": "1.0"})
+    git(installed, "-c", "core.editor=true", "cherry-pick", "--continue")
+
+
+@pytest.mark.parametrize("side", ["ours", "theirs"])
+def test_resolve_leaves_a_deleted_lockfile_to_you(installed, calls, capsys, side):
+    deleted = {"uv.lock": None}
+    diverge(
+        installed, BASE, deleted if side == "ours" else OURS, THEIRS if side == "ours" else deleted
+    )
+    merge(installed)
+    assert main(["resolve"]) == 1
+    assert "relock: uv.lock: one side deleted it" in capsys.readouterr().err
+    assert conflicted(installed) == ["uv.lock"]
+    assert calls() == []
+
+
+def test_resolve_leaves_a_symlinked_lockfile_alone(installed, calls, tmp_path, capsys):
+    target = tmp_path / "outside.lock"
+    target.write_text("outside\n")
+    commit(installed, BASE, "Base")
+    git(installed, "switch", "-q", "-c", "feature")
+    (installed / "uv.lock").unlink()
+    (installed / "uv.lock").symlink_to(target)
+    commit(installed, {}, "Theirs")
+    git(installed, "switch", "-q", "main")
+    commit(installed, OURS, "Ours")
+    merge(installed)
+    assert main(["resolve"]) == 1
+    assert "relock: uv.lock: it is a symbolic link" in capsys.readouterr().err
+    assert target.read_text() == "outside\n"
     assert calls() == []
 
 

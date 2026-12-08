@@ -81,6 +81,12 @@ def lost_changes(base: bytes, ours: bytes, theirs: bytes, result: bytes) -> list
     return lost
 
 
+def keep_changes(tool: Tool, base: bytes, ours: bytes, theirs: bytes, result: bytes) -> None:
+    if tool.toml and (lost := lost_changes(base, ours, theirs, result)):
+        names = ", ".join(lost)
+        raise RelockError(f"locking again would undo a version change one side made: {names}")
+
+
 def blob(commit: str | None, path: str) -> str | None:
     if commit is None:
         return None
@@ -245,10 +251,21 @@ def merge_manifests(
     return merged
 
 
-def relock(path: str, base_file: str, ours_file: str, theirs_file: str, tool: Tool) -> None:
+def lock(tool: Tool, folder: Path) -> None:
+    """Run the tool's lock command in `folder`, which already holds the lockfile to start from."""
     executable = find(tool.program)
     if not executable:
         raise RelockError(f"{tool.program} was not found on PATH")
+    env = {k: v for k, v in os.environ.items() if k not in REPOSITORY_VARIABLES}
+    command = lock_command(tool.program, executable, folder)
+    result = run(command, cwd=folder, env=env, timeout=LOCK_TIMEOUT)
+    if result.returncode != 0:
+        output = (result.stderr or result.stdout).decode(errors="replace").strip()
+        tail = "\n".join(output.splitlines()[-20:])
+        raise RelockError(f"`{tool.program} lock` failed:\n{tail}")
+
+
+def relock(path: str, base_file: str, ours_file: str, theirs_file: str, tool: Tool) -> None:
     commits = merged_commits(path, base_file, ours_file, theirs_file)
     folder = posixpath.dirname(path)
     # In the system's temporary folder, not inside the repository: lock tools look for settings
@@ -267,20 +284,9 @@ def relock(path: str, base_file: str, ours_file: str, theirs_file: str, tool: To
         lockfile = Path(tree, path)
         lockfile.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(theirs_file, lockfile)
-        env = {k: v for k, v in os.environ.items() if k not in REPOSITORY_VARIABLES}
-        command = lock_command(tool.program, executable, lockfile.parent)
-        result = run(command, cwd=lockfile.parent, env=env, timeout=LOCK_TIMEOUT)
-        if result.returncode != 0:
-            output = (result.stderr or result.stdout).decode(errors="replace").strip()
-            tail = "\n".join(output.splitlines()[-20:])
-            raise RelockError(f"`{tool.program} lock` failed:\n{tail}")
-        if tool.toml:
-            sides = [Path(file).read_bytes() for file in (base_file, ours_file, theirs_file)]
-            if lost := lost_changes(*sides, lockfile.read_bytes()):
-                names = ", ".join(lost)
-                raise RelockError(
-                    f"locking again would undo a version change one side made: {names}"
-                )
+        lock(tool, lockfile.parent)
+        sides = [Path(file).read_bytes() for file in (base_file, ours_file, theirs_file)]
+        keep_changes(tool, *sides, lockfile.read_bytes())
         shutil.copyfile(lockfile, ours_file)
 
 
@@ -304,15 +310,8 @@ def merge_driver(base_file: str, ours_file: str, theirs_file: str, path: str) ->
         relock(path, base_file, ours_file, theirs_file, tool)
     except RelockError as exc:
         print(printable(f"relock: {path}: {exc}"), file=sys.stderr)
-        hint = "Resolve the conflict by hand"
-        if tool is not None:
-            folder = posixpath.dirname(path)
-            hint = (
-                f"Resolve the manifests, then take their lockfile with "
-                f"`git checkout --theirs -- {path}`, run `{tool.program} lock`"
-                f"{f' in {folder}' if folder else ''} and `git add {path}`"
-            )
-        print(printable(f"relock: {hint}."), file=sys.stderr)
+        hint = "Resolve the manifests and `git add` them, then run `relock resolve`."
+        print(f"relock: {hint if tool else 'Resolve the conflict by hand.'}", file=sys.stderr)
         try:
             leave_conflict(base_file, ours_file, theirs_file)
         except RelockError as error:
@@ -320,3 +319,53 @@ def merge_driver(base_file: str, ours_file: str, theirs_file: str, path: str) ->
         return 1
     print(printable(f"relock: {path}: locked again with `{tool.program} lock`"), file=sys.stderr)
     return 0
+
+
+def resolve() -> int:
+    """Lock again every conflicted lockfile whose manifests are resolved, in the working tree and
+    starting from the other side's version, and stage it. Returns 1 if any is left."""
+    root = Path(git(".", "rev-parse", "--show-toplevel").strip())
+    unmerged: dict[str, dict[str, str]] = {}  # path: {stage: mode}
+    for entry in git(root, "ls-files", "--unmerged", "-z").split("\0"):
+        if entry:
+            info, path = entry.split("\t", 1)
+            mode, _, stage = info.split()
+            unmerged.setdefault(path, {})[stage] = mode
+    lockfiles = sorted(path for path in unmerged if posixpath.basename(path) in TOOLS)
+    if not lockfiles:
+        print("No conflicted lockfiles.")
+        return 0
+    left = 0
+    for path in lockfiles:
+        tool = TOOLS[posixpath.basename(path)]
+        folder = posixpath.dirname(path)
+        prefix = f"{folder}/" if folder else ""
+        waiting = [
+            name
+            for name in sorted(unmerged)
+            if name.startswith(prefix) and posixpath.basename(name) in tool.manifests
+        ]
+        file = root / path
+        try:
+            if waiting:
+                raise RelockError(f"first resolve and `git add` {', '.join(waiting)}")
+            if "120000" in unmerged[path].values() or file.is_symlink():
+                raise RelockError("it is a symbolic link")
+            if not {"2", "3"} <= unmerged[path].keys():
+                raise RelockError("one side deleted it")
+            original = file.read_bytes()
+            git(root, "checkout", "--theirs", "--", path)
+            try:
+                lock(tool, file.parent)
+                stages = [content(f":{n}:{path}") if n in unmerged[path] else b"" for n in "123"]
+                keep_changes(tool, *stages, file.read_bytes())
+            except RelockError:
+                file.write_bytes(original)
+                raise
+            git(root, "add", "--", path)
+        except (RelockError, OSError) as exc:
+            print(printable(f"relock: {path}: {exc}"), file=sys.stderr)
+            left += 1
+            continue
+        print(printable(f"{path}: locked again with `{tool.program} lock` and staged"))
+    return 1 if left else 0
