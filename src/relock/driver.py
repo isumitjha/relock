@@ -13,6 +13,8 @@ from pathlib import Path, PurePosixPath
 from relock.process import RelockError, find, git, git_process, printable, run
 
 LOCK_TIMEOUT = 300  # seconds
+COMMIT = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+PICK = re.compile(rf"(?:p|pick|r|reword|e|edit|s|squash|f|fixup) +(?:-[cC] +)?({COMMIT})\b")
 
 
 @dataclass(frozen=True)
@@ -87,11 +89,30 @@ def blob(commit: str | None, path: str) -> str | None:
     )
 
 
+def rebased_commit() -> str | None:
+    """The commit a rebase is replaying: the last line of rebase-merge/done names it, or
+    REBASE_HEAD with --apply. A `merge` line of `rebase -r` names the old merge, not a side."""
+    done, head = git(
+        ".", "rev-parse", "--git-path", "rebase-merge/done", "--git-path", "REBASE_HEAD"
+    ).splitlines()
+    if os.path.isfile(done):
+        lines = Path(done).read_text(encoding="utf-8", errors="replace").splitlines()
+        match = PICK.match(lines[-1]) if lines else None
+        return match[1] if match else None
+    if os.path.isfile(head):
+        match = re.fullmatch(
+            COMMIT, Path(head).read_text(encoding="utf-8", errors="replace").strip()
+        )
+        return match[0] if match else None
+    return None
+
+
 def merged_commits(
     path: str, base_file: str, ours_file: str, theirs_file: str
 ) -> tuple[str | None, str, str]:
     """The merge base (None if there is none), our commit and theirs. During `git merge`, git
-    names the other side in a GITHEAD_<commit> variable. Each candidate must have exactly the
+    names the other side in a GITHEAD_<commit> variable. A rebase replays one commit at a time
+    onto HEAD, with the commit's parent as the base. Each candidate must have exactly the
     lockfile versions that git passed in, so a stale variable or another operation never
     matches."""
     base_oid, ours_oid, theirs_oid = git(
@@ -99,17 +120,19 @@ def merged_commits(
     ).split()
     ours = git(".", "rev-parse", "--verify", "HEAD^{commit}").strip()
     candidates = [
-        match[1]
+        (match[1], git(".", "merge-base", "--all", ours, match[1], ok=(0, 1)).split())
         for name in os.environ
-        if (match := re.fullmatch(r"GITHEAD_([0-9a-f]{40}|[0-9a-f]{64})", name))
+        if (match := re.fullmatch(rf"GITHEAD_({COMMIT})", name))
     ]
+    if rebased := rebased_commit():
+        parent = git(".", "rev-parse", "--verify", "--quiet", f"{rebased}^", ok=(0, 1)).split()
+        candidates.append((rebased, parent))
     if not candidates:
         raise RelockError(
-            "only conflicts in `git merge` and `git pull` are resolved, not in a rebase or "
+            "only conflicts in `git merge`, `git pull` and `git rebase` are resolved, not in a "
             "cherry-pick"
         )
-    for theirs in candidates:
-        bases = git(".", "merge-base", "--all", ours, theirs, ok=(0, 1)).split()
+    for theirs, bases in candidates:
         # Also true when git merges those bases first, with the same variable set.
         if len(bases) > 1:
             raise RelockError("the branches have more than one merge base")

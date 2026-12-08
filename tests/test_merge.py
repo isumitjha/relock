@@ -178,16 +178,40 @@ def test_missing_tool_leaves_conflict_markers(installed, bin_dir):
     assert "uv.lock" in conflicted(installed)
 
 
-@pytest.mark.parametrize(
-    ("command", "branch", "target"),
-    [("rebase", "feature", "main"), ("cherry-pick", "main", "feature")],
-)
-def test_rebase_and_cherry_pick_are_left_conflicted(installed, calls, command, branch, target):
+@pytest.mark.parametrize("backend", ["--merge", "--apply"])
+def test_rebase_locks_again_for_each_replayed_commit(installed, calls, backend):
     diverge(installed, BASE, OURS, THEIRS)
-    git(installed, "switch", "-q", branch)
-    result = git(installed, command, target, check=False)
+    git(installed, "switch", "-q", "feature")
+    commit(installed, {"uv.lock": lockfile({"a": "2.0", "b": "1.5"})}, "Upgrade b")
+    result = git(installed, "rebase", backend, "main", check=False)
+    assert result.returncode == 0, result.stderr
+    # Each replayed commit starts from its own lockfile: the first adds b, the second upgrades it.
+    assert [call["lockfile"] for call in calls()] == [
+        THEIRS["uv.lock"],
+        lockfile({"a": "2.0", "b": "1.5"}),
+    ]
+    assert (installed / "uv.lock").read_text() == lockfile({"a": "2.0", "b": "1.5", "c": "1.0"})
+    assert git(installed, "log", "--format=%s", "main..feature").stdout == "Upgrade b\nTheirs\n"
+
+
+def test_git_pull_rebase_keeps_upstream_version_changes(installed, tmp_path):
+    diverge(installed, BASE, OURS, THEIRS)
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", "--branch", "feature", str(installed), str(other))
+    result = git(installed, "pull", "--rebase", str(other), "feature", check=False)
+    # The replayed commit is this branch's, and its lockfile, where locking starts, still has
+    # a at 1.0. Locking again would undo the upgrade to 2.0 upstream, so the conflict stays.
     assert result.returncode != 0
-    assert "only conflicts in `git merge` and `git pull` are resolved" in result.stderr
+    message = "relock: uv.lock: locking again would undo a version change one side made: a"
+    assert message in result.stderr
+    assert "uv.lock" in conflicted(installed)
+
+
+def test_cherry_pick_is_left_conflicted(installed, calls):
+    diverge(installed, BASE, OURS, THEIRS)
+    result = git(installed, "cherry-pick", "feature", check=False)
+    assert result.returncode != 0
+    assert "resolved, not in a cherry-pick" in result.stderr
     assert "uv.lock" in conflicted(installed)
     assert calls() == []
 
