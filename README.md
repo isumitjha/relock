@@ -29,7 +29,7 @@ Commit .gitattributes; everyone else runs `relock install` once in their clone.
 $ git add .gitattributes && git commit -m "Resolve lockfile conflicts with relock"
 ```
 
-From then on, `git merge`, and `git pull` when it merges, lock again whenever both branches changed a lockfile:
+From then on, `git merge`, `git rebase` and `git pull` lock again whenever both sides changed a lockfile:
 
 ```console
 $ git merge feature/search
@@ -69,7 +69,7 @@ Automatic merge failed; fix conflicts and then commit the result.
 
 git runs the driver only when both branches changed the same lockfile. At that moment the working tree still holds your branch's `pyproject.toml`, not the merged one, so `relock` works out the merged manifests itself:
 
-1. It finds the commits being merged. `git merge` names the other branch's commit in a `GITHEAD_<commit>` variable, and the commit only counts if it, the current commit and their merge base hold exactly the three lockfile versions git passed to the driver.
+1. It finds the commits being merged. `git merge` names the other branch's commit in a `GITHEAD_<commit>` variable. A rebase replays your commits one at a time onto the new base, so there the other side is the commit being replayed, which git's rebase state names, and the merge base is its parent. A commit only counts if it, the current commit and the merge base hold exactly the three lockfile versions git passed to the driver.
 2. It merges the manifests in the lockfile's folder and below, and those directly in each folder above it, where the tools look for settings. The manifests are `pyproject.toml` and `uv.toml` for uv, `pyproject.toml` and `poetry.toml` for Poetry, and `pixi.toml` and `pyproject.toml` for pixi. A file changed on both sides is merged by `git merge-tree`, on throwaway commits that hold only that file and are kept out of the repository, so the result and any conflict are the ones `git merge` itself arrives at. It stops if a manifest has conflicting changes, was changed on one branch and deleted on the other, or is a symbolic link.
 3. It writes the merged manifests and the other branch's lockfile into a scratch folder in the system's temporary folder, runs the lock command there, hands the new lockfile to git and deletes the folder. The scratch folder is outside the repository on purpose: the tools also read settings from parent folders, and above a folder inside the repository they would find your branch's unmerged files.
 
@@ -90,7 +90,7 @@ The driver exits 1, git reports the lockfile as conflicted, and the file holds g
 - the lockfile's folder has no `pyproject.toml` (or `pixi.toml` for pixi);
 - the lock command failed (its last lines are shown) or ran for more than 5 minutes;
 - the tool for this lockfile is not on `PATH`;
-- the conflict comes from a rebase, a cherry-pick or anything else but `git merge` and `git pull`;
+- the conflict comes from a cherry-pick, `git stash pop` or anything else but `git merge`, `git rebase` and `git pull`;
 - the branches have more than one merge base, as after merging each other back and forth;
 - the project needs more than its manifests to lock: metadata that is computed at build time, such as a version taken from git tags or a file, or a path dependency outside the lockfile's folder.
 
@@ -107,7 +107,6 @@ Then do by hand what the driver would have done: resolve the manifests, `git che
 
 ## Roadmap
 
-- Resolve lockfile conflicts during a rebase, including `git pull --rebase`
 - One command that finishes a lockfile conflict once you have resolved the manifests
 - A command that shows whether `relock` is set up in this clone
 

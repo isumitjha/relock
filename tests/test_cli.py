@@ -217,7 +217,24 @@ def test_driver_outside_a_merge(repo, merging, calls, monkeypatch, capsys):
     for name in [name for name in os.environ if name.startswith("GITHEAD_")]:
         monkeypatch.delenv(name)
     error = driver_fails(repo, [*merging, "uv.lock"], capsys)
-    assert "only conflicts in `git merge` and `git pull` are resolved" in error
+    assert "only conflicts in `git merge`, `git pull` and `git rebase` are resolved" in error
+    assert calls() == []
+
+
+@pytest.mark.parametrize(
+    ("state", "text"),
+    [("rebase-merge/done", "merge -C {} feature\n"), ("REBASE_HEAD", "--output={}\n")],
+)
+def test_driver_only_takes_picked_commits_from_a_rebase(
+    repo, merging, calls, monkeypatch, capsys, state, text
+):
+    for name in [name for name in os.environ if name.startswith("GITHEAD_")]:
+        monkeypatch.delenv(name)
+    path = repo / ".git" / state
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text.format(git(repo, "rev-parse", "feature").stdout.strip()))
+    error = driver_fails(repo, [*merging, "uv.lock"], capsys)
+    assert "only conflicts in `git merge`, `git pull` and `git rebase` are resolved" in error
     assert calls() == []
 
 

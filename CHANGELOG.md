@@ -4,6 +4,10 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- Lockfile conflicts in `git rebase`, including `git pull --rebase`, are locked again too: for each replayed commit, starting from that commit's lockfile.
+
 ## [0.1.0]
 
 ### Added
