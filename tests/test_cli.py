@@ -102,7 +102,7 @@ def test_install_needs_relock_on_path(repo, bin_dir, monkeypatch, capsys):
 
 def test_outside_a_repository_exits_two(tmp_path, bin_dir, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    for command in ("install", "uninstall", "resolve"):
+    for command in ("install", "uninstall", "resolve", "status"):
         assert exits_two([command], capsys).startswith("relock: ")
     assert not (tmp_path / ".gitattributes").exists()
 
@@ -152,6 +152,61 @@ def test_uninstall_with_nothing_installed(repo, capsys):
     assert main(["uninstall"]) == 0
     assert capsys.readouterr().out == "Nothing to remove.\n"
     assert (repo / ".gitattributes").read_text() == "uv.lock  merge=relock\n"
+
+
+RELOCK = Path(sys.executable).with_name("relock")
+
+
+def test_status_when_everything_is_set_up(repo, bin_dir, capsys):
+    commit(repo, {"uv.lock": "", "app/pixi.lock": ""}, "Lockfiles")
+    assert main(["install"]) == 0
+    before = (repo / ".gitattributes").read_bytes(), config(repo)
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"Driver: {RELOCK} (local git config)",
+        f"app/pixi.lock: merge=relock, pixi at {bin_dir / 'pixi'}",
+        f"uv.lock: merge=relock, uv at {bin_dir / 'uv'}",
+    ]
+    assert ((repo / ".gitattributes").read_bytes(), config(repo)) == before
+
+
+def test_status_in_a_clone_without_the_driver(repo, tmp_path, monkeypatch, capsys):
+    assert main(["install"]) == 0
+    commit(repo, {"uv.lock": ""}, "Lockfile")
+    git(tmp_path, "clone", "-q", str(repo), str(tmp_path / "clone"))
+    monkeypatch.chdir(tmp_path / "clone")
+    capsys.readouterr()
+    assert main(["status"]) == 1
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "Driver: not set up in this clone, so git merges lockfiles as text; run `relock install`"
+    )
+
+
+def test_status_reports_what_is_missing(repo, bin_dir, capsys):
+    (bin_dir / "poetry").unlink()
+    assert main(["install", "--global"]) == 0
+    commit(repo, {"uv.lock": "", "poetry.lock": "", "pixi.lock": ""}, "Lockfiles")
+    (bin_dir / "pixi").unlink()
+    capsys.readouterr()
+    assert main(["status"]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        f"Driver: {RELOCK} (global git config)",
+        "pixi.lock: pixi is not on PATH",
+        "poetry.lock: its merge attribute is unspecified, not relock",
+        f"uv.lock: merge=relock, uv at {bin_dir / 'uv'}",
+    ]
+
+
+@pytest.mark.parametrize("command", ["/missing/relock merge-driver -- %O %A %B %P", "'unbalanced"])
+def test_status_with_a_driver_that_cannot_run(repo, capsys, command):
+    git(repo, "config", "merge.relock.driver", command)
+    assert main(["status"]) == 1
+    output = capsys.readouterr().out.splitlines()
+    assert output == [
+        f"Driver: `{command}` (local git config) cannot run; run `relock install`",
+        "No uv.lock, poetry.lock or pixi.lock is tracked here.",
+    ]
 
 
 @pytest.fixture

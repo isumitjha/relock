@@ -61,10 +61,18 @@ $ git commit --no-edit
 
 `relock install --global` puts the driver in your global git config instead, so it also works in other clones whose `.gitattributes` already lists the lockfiles. That includes every repository you clone later: as soon as its committed `.gitattributes` names relock, each merge, pull or rebase there runs the lock tool on the manifests of the branch you merge in, which can run code and contact hosts that branch chooses (package indexes, find-links, git sources, build backends, Poetry plugins). Prefer `relock install` in each repository you trust. `relock uninstall` (with `--global` for the global config) removes exactly what `install` added.
 
+The driver lives in each clone's git config, and git quietly merges lockfiles as text in a clone where nobody ran `relock install`. `relock status` shows whether git uses `relock` here, changes nothing, and exits 1 if something is missing:
+
+```console
+$ relock status
+Driver: not set up in this clone, so git merges lockfiles as text; run `relock install`
+uv.lock: merge=relock, uv at /home/me/.local/bin/uv
+```
+
 | Exit code | Meaning |
 | --------- | ------- |
-| 0 | `install` or `uninstall` finished; the driver locked the lockfile again; `resolve` left no lockfile conflicted |
-| 1 | The driver left the lockfile conflicted (see below), or `resolve` could not lock a conflicted lockfile |
+| 0 | `install` or `uninstall` finished; the driver locked the lockfile again; `resolve` left no lockfile conflicted; `status` found everything set up |
+| 1 | The driver left the lockfile conflicted (see below), `resolve` could not lock a conflicted lockfile, or `status` found something missing |
 | 2 | Invalid options, not inside a git working tree, no lock tool or `relock` on `PATH`, `.gitattributes` could not be changed, or git failed |
 
 ## How it works
@@ -108,10 +116,6 @@ Then resolve the manifests, `git add` them and run `relock resolve`. For every c
 - The lock command does not inherit variables such as `GIT_DIR` that tie git to this repository, so a git dependency it fetches cannot touch your repository.
 - Messages from git and the lock tools are shown without non-printable characters, so they cannot send escape sequences to the terminal.
 - Locking does what running the lock command yourself would do: it may download package metadata and, for a package that only publishes a source distribution, build it, which runs that package's build code. A merge can therefore run code that the merged manifests point to, so install `relock` only in repositories whose branches you would lock yourself.
-
-## Roadmap
-
-- A command that shows whether `relock` is set up in this clone
 
 ## Development
 
