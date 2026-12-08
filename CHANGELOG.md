@@ -7,6 +7,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 ### Added
 
 - Lockfile conflicts in `git rebase`, including `git pull --rebase`, are locked again too: for each replayed commit, starting from that commit's lockfile.
+- `relock resolve` finishes the lockfile conflicts the driver leaves: once the manifests are resolved and staged, it takes the other side's lockfile, locks again in the working tree and stages the result. The driver's message points to it.
 
 ## [0.1.0]
 

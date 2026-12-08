@@ -102,7 +102,7 @@ def test_install_needs_relock_on_path(repo, bin_dir, monkeypatch, capsys):
 
 def test_outside_a_repository_exits_two(tmp_path, bin_dir, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    for command in ("install", "uninstall"):
+    for command in ("install", "uninstall", "resolve"):
         assert exits_two([command], capsys).startswith("relock: ")
     assert not (tmp_path / ".gitattributes").exists()
 
@@ -198,7 +198,6 @@ def driver_fails(repo, argv, capsys):
         ("../uv.lock", "the path must be relative to the top of the repository"),
         ("/tmp/uv.lock", "the path must be relative to the top of the repository"),
         ("sub/uv.lock", "cannot match the lockfile versions to the commits being merged"),
-        ("sub/uv.lock", "run `uv lock` in sub and `git add sub/uv.lock`"),
     ],
 )
 def test_driver_refuses_what_it_cannot_lock(repo, merging, calls, capsys, path, message):

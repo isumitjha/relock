@@ -42,25 +42,29 @@ Merge made by the 'ort' strategy.
  2 files changed, 3 insertions(+), 1 deletion(-)
 ```
 
-If both branches added a dependency on the same line, `pyproject.toml` itself conflicts, and only you can decide what it should say. `relock` then leaves the lockfile conflicted too:
+If both branches added a dependency on the same line, `pyproject.toml` itself conflicts, and only you can decide what it should say. `relock` then leaves the lockfile conflicted too, until you have fixed the manifest:
 
 ```console
 $ git merge feature/search
 relock: uv.lock: pyproject.toml has conflicting changes
-relock: Resolve the manifests, then take their lockfile with `git checkout --theirs -- uv.lock`, run `uv lock` and `git add uv.lock`.
+relock: Resolve the manifests and `git add` them, then run `relock resolve`.
 Auto-merging pyproject.toml
 CONFLICT (content): Merge conflict in pyproject.toml
 Auto-merging uv.lock
 CONFLICT (content): Merge conflict in uv.lock
 Automatic merge failed; fix conflicts and then commit the result.
+$ git add pyproject.toml      # once its conflict is fixed
+$ relock resolve
+uv.lock: locked again with `uv lock` and staged
+$ git commit --no-edit
 ```
 
 `relock install --global` puts the driver in your global git config instead, so it also works in other clones whose `.gitattributes` already lists the lockfiles. That includes every repository you clone later: as soon as its committed `.gitattributes` names relock, each merge, pull or rebase there runs the lock tool on the manifests of the branch you merge in, which can run code and contact hosts that branch chooses (package indexes, find-links, git sources, build backends, Poetry plugins). Prefer `relock install` in each repository you trust. `relock uninstall` (with `--global` for the global config) removes exactly what `install` added.
 
 | Exit code | Meaning |
 | --------- | ------- |
-| 0 | `install` or `uninstall` finished; for the driver, the lockfile was locked again |
-| 1 | The driver left the lockfile conflicted (see below) |
+| 0 | `install` or `uninstall` finished; the driver locked the lockfile again; `resolve` left no lockfile conflicted |
+| 1 | The driver left the lockfile conflicted (see below), or `resolve` could not lock a conflicted lockfile |
 | 2 | Invalid options, not inside a git working tree, no lock tool or `relock` on `PATH`, `.gitattributes` could not be changed, or git failed |
 
 ## How it works
@@ -94,12 +98,12 @@ The driver exits 1, git reports the lockfile as conflicted, and the file holds g
 - the branches have more than one merge base, as after merging each other back and forth;
 - the project needs more than its manifests to lock: metadata that is computed at build time, such as a version taken from git tags or a file, or a path dependency outside the lockfile's folder.
 
-Then do by hand what the driver would have done: resolve the manifests, `git checkout --theirs -- uv.lock`, run `uv lock` in the lockfile's folder and `git add uv.lock`.
+Then resolve the manifests, `git add` them and run `relock resolve`. For every conflicted lockfile whose manifests are no longer conflicted, it takes the other side's version (`git checkout --theirs`), runs the lock command in the lockfile's folder of your working tree, where the whole project is available, and stages the result. If locking fails, or would undo a version change one side made, it puts the file back as it was, and the lockfile stays conflicted. This also covers cherry-picks and projects that need more than their manifests to lock.
 
 ## Safety
 
 - `install` and `uninstall` change only the `.gitattributes` at the top of the repository and the `merge.relock` keys in the repository's git config, or in your global git config with `--global`. `uninstall` removes exactly the lines and keys that `install` writes, keeps everything else in the file byte for byte, and deletes `.gitattributes` only if nothing else is left in it. A `.gitattributes` that is a symbolic link is left alone.
-- The driver writes only the merge result to the file git gives it, and a scratch folder in the system's temporary folder that it deletes afterwards. It adds no objects to the repository, and your working tree does not change while git merges.
+- The driver writes only the merge result to the file git gives it, and a scratch folder in the system's temporary folder that it deletes afterwards. It adds no objects to the repository, and your working tree does not change while git merges. `resolve` changes only conflicted lockfiles, and never one that is a symbolic link.
 - Only programs found in an absolute `PATH` entry are run, never one from a relative entry such as `.`, which would run a file from the repository. They get a fixed argument list (no shell) and a timeout: 30 seconds for git, 5 minutes for the lock command, after which everything it started is stopped. The lock command reads no input.
 - The lock command does not inherit variables such as `GIT_DIR` that tie git to this repository, so a git dependency it fetches cannot touch your repository.
 - Messages from git and the lock tools are shown without non-printable characters, so they cannot send escape sequences to the terminal.
@@ -107,7 +111,6 @@ Then do by hand what the driver would have done: resolve the manifests, `git che
 
 ## Roadmap
 
-- One command that finishes a lockfile conflict once you have resolved the manifests
 - A command that shows whether `relock` is set up in this clone
 
 ## Development
